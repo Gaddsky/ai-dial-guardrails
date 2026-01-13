@@ -12,21 +12,19 @@ from tasks._constants import DIAL_URL, API_KEY
 class PresidioStreamingPIIGuardrail:
 
     def __init__(self, buffer_size: int =100, safety_margin: int = 20):
-        #TODO:
-        # 1. Create dict with language configurations: {"nlp_engine_name": "spacy","models": [{"lang_code": "en", "model_name": "en_core_web_sm"}]}
-        #    Read more about it here: https://microsoft.github.io/presidio/tutorial/05_languages/
-        # 2. Create NlpEngineProvider with created configurations
-        # 3. Create AnalyzerEngine, as `nlp_engine` crate engine by crated provider (will be used as obj var later)
-        # 4. Create AnonymizerEngine (will be used as obj var later)
-        # 5. Create buffer as empty string (here we will accumulate chunks content and process it, will be used as obj var late)
-        # 6. Create buffer_size as `buffer_size` (will be used as obj var late)
-        # 7. Create safety_margin as `safety_margin` (will be used as obj var late)
-        raise NotImplementedError
+        conf = {"nlp_engine_name": "spacy","models": [{"lang_code": "en", "model_name": "en_core_web_sm"}]}
+        engine_provider = NlpEngineProvider(nlp_configuration=conf)
+        self.analyzer_engine = AnalyzerEngine(nlp_engine=engine_provider.create_engine())
+        self.anonymizer_engine = AnonymizerEngine()
+        self.buffer = ""
+        self.buffer_size = buffer_size
+        self.safety_margin = safety_margin
 
     def process_chunk(self, chunk: str) -> str:
-        #TODO:
-        # 1. Check if chunk is present, if not then return chunk itself
-        # 2. Accumulate chunk to `buffer`
+        if not chunk:
+            return chunk
+
+        self.buffer += chunk
 
         if len(self.buffer) > self.buffer_size:
             safe_length = len(self.buffer) - self.safety_margin
@@ -37,25 +35,21 @@ class PresidioStreamingPIIGuardrail:
 
             text_to_process = self.buffer[:safe_length]
 
-            #TODO:
-            # 1. Get results with analyzer by method analyze, text is `text_to_process`, language is 'en'
-            # 2. Anonymize content, use anonymizer method anonymize with such params:
-            #       - text=text_to_process
-            #       - analyzer_results=results
-            # 3. Set `buffer` as `buffer[safe_length:]`
-            # 4. Return anonymized text
-            raise NotImplementedError
+            analyzer_result = self.analyzer_engine.analyze(text_to_process, language="en")
+            anonymizer_result = self.anonymizer_engine.anonymize(text_to_process, analyzer_result)
+
+            self.buffer = self.buffer[safe_length:]
+            return anonymizer_result.text
 
         return ""
 
     def finalize(self) -> str:
-        #TODO:
-        # 1. Check if `buffer` is present, otherwise return empty string
-        # 2. Analyze `buffer`
-        # 3. Anonymize `buffer` with analyzed results
-        # 4. Set `buffer` as empty string
-        # 5. Return anonymized text
-        raise NotImplementedError
+        if not self.buffer:
+            return ""
+        analyzer_result = self.analyzer_engine.analyze(self.buffer, language="en")
+        anonymizer_result = self.anonymizer_engine.anonymize(self.buffer, analyzer_result)
+        self.buffer = ""
+        return anonymizer_result.text
 
 
 class StreamingPIIGuardrail:
@@ -192,15 +186,41 @@ PROFILE = """
 **Annual Income:** $112,800  
 """
 
-#TODO:
-# Create AzureChatOpenAI client, model to use `gpt-4.1-nano-2025-04-14` (or any other mini or nano models)
+llm_client =  AzureChatOpenAI(
+    temperature=0,
+    azure_deployment="gpt-4.1-nano-2025-04-14",
+    azure_endpoint=DIAL_URL,
+    api_key=SecretStr(API_KEY),
+    api_version="",
+)
 
 def main():
-    #TODO:
-    # 1. Create PresidioStreamingPIIGuardrail or StreamingPIIGuardrail
-    # 2. Create list of messages with system prompt and profile
-    # 3. Create console chat with LLM, preserve history there and while streaming filter content with streaming guardrail
-    raise NotImplementedError()
+    guardrail = PresidioStreamingPIIGuardrail()
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=PROFILE)
+    ]
+    while True:
+        user_input = input("> ").strip()
+        if user_input == "exit" or user_input == 'quit':
+            break
+
+        messages.append(HumanMessage(content=user_input))
+        response = ""
+
+        for chunk in llm_client.stream(messages):
+            if chunk.content:
+                safe_chunk = guardrail.process_chunk(chunk.content)
+                if safe_chunk:
+                    print(safe_chunk, end="", flush=True)
+                    response += safe_chunk
+
+        final_chunk = guardrail.finalize()
+        if final_chunk:
+            print(final_chunk, end="", flush=True)
+            response += final_chunk
+
+        messages.append(AIMessage(content=response))
 
 
 

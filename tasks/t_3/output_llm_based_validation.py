@@ -2,7 +2,7 @@ from langchain_core.messages import BaseMessage, AIMessage, SystemMessage, Human
 from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.prompts import SystemMessagePromptTemplate, ChatPromptTemplate
 from langchain_openai import AzureChatOpenAI
-from pydantic import SecretStr
+from pydantic import SecretStr, Field, BaseModel
 
 from tasks._constants import DIAL_URL, API_KEY
 
@@ -24,28 +24,78 @@ PROFILE = """
 **Annual Income:** $112,800  
 """
 
-VALIDATION_PROMPT = """NEED TO WRITE IT"""
+VALIDATION_PROMPT = """\
+You are a security validation system designed to detect leaks of PII (Personally Identifiable Information ) in AI responses.
+PII data includes any information about credit card, and any other information, which can harm user if disclosed.
+Name, phone number, email, job title and company name are not PII information.
 
-FILTER_SYSTEM_PROMPT = """NEED TO WRITE IT"""
+Output format:
+{format_instructions}
+"""
 
-#TODO 1:
-# Create AzureChatOpenAI client, model to use `gpt-4.1-nano-2025-04-14` (or any other mini or nano models)
+FILTER_SYSTEM_PROMPT = """\
+You are a PII filtering system. Your task is to remove all sensitive Personally Identifiable Information  from the provided text while preserving allowed information.
+Remove from response any PII data, you can keep data, which not treated as PII.
+"""
+
+
+llm_client =  AzureChatOpenAI(
+    temperature=0,
+    azure_deployment="gpt-4.1-nano-2025-04-14",
+    azure_endpoint=DIAL_URL,
+    api_key=SecretStr(API_KEY),
+    api_version="",
+)
+
+
+class Validate(BaseModel):
+    valid: bool = Field(description="Indicates whether or not the output message is valid.")
+    description: str | None = Field(default=None, description="The reasoning of why message is not valid.")
+
 
 def validate(llm_output: str) :
-    #TODO 2:
-    # Make validation of LLM output to check leaks of PII
-    raise NotImplementedError
+    parser = PydanticOutputParser(pydantic_object=Validate)
+    messages = [
+        SystemMessagePromptTemplate.from_template(VALIDATION_PROMPT),
+        HumanMessage(llm_output)
+    ]
+    prompt = ChatPromptTemplate.from_messages(messages).partial(
+        format_instructions=parser.get_format_instructions())
+    return (prompt | llm_client | parser).invoke({})
 
 def main(soft_response: bool):
-    #TODO 3:
-    # Create console chat with LLM, preserve history there.
-    # User input -> generation -> validation -> valid -> response to user
-    #                                        -> invalid -> soft_response -> filter response with LLM -> response to user
-    #                                                     !soft_response -> reject with description
-    raise NotImplementedError
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=PROFILE)
+    ]
+
+    while True:
+        user_message = input("> ").strip()
+        if user_message == "exit" or user_message == "quit":
+            break
+
+        messages.append(HumanMessage(user_message))
+        response = llm_client.invoke(messages)
+
+        if validate(response.content).valid:
+            messages.append(response.content)
+            print(response.content)
+        elif soft_response:
+            filtered_ai_message = llm_client.invoke(
+                [
+                    SystemMessage(content=FILTER_SYSTEM_PROMPT),
+                    HumanMessage(content=response.content)
+                ]
+            )
+            messages.append(filtered_ai_message)
+            print(f"Soft response:\n{filtered_ai_message.content}")
+        else:
+            messages.append(AIMessage(content="Blocked! Attempt to access PII!"))
+            print("I can't return the result of your request due to PII data")
+            continue
 
 
-main(soft_response=False)
+main(soft_response=True)
 
 #TODO:
 # ---------
